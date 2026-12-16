@@ -79,6 +79,11 @@ class SshStore(context: Context) {
         prefs.edit { putString("history.${server.id}", JSONArray(list).toString()) }
     }
 
+    /** Whether the app already asked for notification permission (it asks only once). */
+    var askedNotificationPermission: Boolean
+        get() = prefs.getBoolean("askedNotificationPermission", false)
+        set(value) = prefs.edit { putBoolean("askedNotificationPermission", value) }
+
     private companion object {
         const val MAX_HISTORY = 20
     }

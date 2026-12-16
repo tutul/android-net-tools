@@ -2,6 +2,7 @@ package today.tutul.nettools.net.ssh
 
 import android.util.Base64
 import com.jcraft.jsch.ChannelExec
+import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 
 /** The server's host key, shown to the user for a trust decision. */
@@ -181,6 +183,19 @@ class SshConnection(private val session: Session) {
         }
     }.flowOn(Dispatchers.IO)
 
+    /**
+     * Opens an interactive login shell on a pseudo-terminal, so the server's
+     * shell gets line editing, history and full-screen programs.
+     */
+    suspend fun openShell(columns: Int, rows: Int): SshShell = withContext(Dispatchers.IO) {
+        val channel = session.openChannel("shell") as ChannelShell
+        channel.setPtyType("xterm-256color", columns, rows, 0, 0)
+        val fromServer = channel.inputStream
+        val toServer = channel.outputStream
+        channel.connect(10_000)
+        SshShell(channel, fromServer, toServer)
+    }
+
     fun close() = session.disconnect()
 
     private suspend fun readLines(input: InputStream, emit: suspend (String) -> Unit) {
@@ -190,4 +205,22 @@ class SshConnection(private val session: Session) {
             // Stream closed because the channel went away; nothing more to read.
         }
     }
+}
+
+/** Raw byte streams of an interactive shell. All calls block; use them off the main thread. */
+class SshShell(
+    private val channel: ChannelShell,
+    val fromServer: InputStream,
+    private val toServer: OutputStream,
+) {
+    val isOpen: Boolean get() = !channel.isClosed
+
+    fun write(bytes: ByteArray) {
+        toServer.write(bytes)
+        toServer.flush()
+    }
+
+    fun resize(columns: Int, rows: Int) = channel.setPtySize(columns, rows, 0, 0)
+
+    fun close() = channel.disconnect()
 }

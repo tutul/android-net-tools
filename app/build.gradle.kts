@@ -13,7 +13,10 @@ val keystoreProperties = rootProject.file("keystore.properties").takeIf { it.exi
 android {
     namespace = "today.tutul.nettools"
     compileSdk {
-        version = release(37)
+        // termlib 0.4.0 (and Compose 1.13) need API 37.1 or later to compile against.
+        version = release(37) {
+            minorApiLevel = 2
+        }
     }
 
     defaultConfig {
@@ -86,6 +89,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.jsch)
     implementation(libs.bouncycastle.bcprov)
+    implementation(libs.termlib)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

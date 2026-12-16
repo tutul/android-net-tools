@@ -17,7 +17,7 @@ Requires Android 10 (API 29) or newer. Developed and tested on Android 15.
 | **Ping** | Runs the system's `/system/bin/ping` with live output and min/avg/max stats. Count `0` pings until stopped. IPv4 or IPv6. |
 | **Traceroute** | Native (C/JNI) traceroute over an unprivileged ICMP socket: 3 probes per hop with real RTTs, IPv4 and IPv6, optional reverse DNS. No root needed. |
 | **iperf3** | The official iperf 3.22 client. Upload or download, TCP or UDP, parallel streams, a duration and a data cap (whichever comes first), live per-second throughput. Includes a list of public iperf3 servers and rotates through their ports when one is busy. |
-| **SSH** | Runs one command at a time on your servers and shows stdout, stderr (red) and the exit status. Key or password login. Not a terminal: no `vim`/`top`, and `cd` doesn't carry over between commands (use `cd dir && cmd`). |
+| **SSH** | A real terminal (tap a server): your shell with its history (↑), interactive and full-screen programs (`top`, `vim`), colors and CJK text, plus a key row for Esc, Tab, Ctrl, arrows and common symbols, and a **中** key that switches the keyboard to full text input for typing Chinese (Enter sends it). The session stays connected in the background, shown by a notification. Or use **Command** to run one command at a time and read its stdout, stderr (red) and exit status. Key or password login. Switching networks (Wi-Fi ↔ mobile) drops SSH connections; run `tmux` on the server to pick up where you left off. |
 
 ## Security and privacy
 
@@ -32,18 +32,23 @@ Requires Android 10 (API 29) or newer. Developed and tested on Android 15.
   fingerprint, and verified during key exchange, before any password or key
   signature is sent. A changed host key blocks the connection; the only way
   past it is to explicitly forget the old key.
+- **Clipboard**: a server can't read the phone's clipboard, and requests to write
+  to it (OSC 52) are ignored.
 - **No backups**: Android backup and device-to-device transfer are disabled.
 - **iperf3** is compiled from the official ESnet release tarball after
   checking its SHA-256 (see [Rebuilding iperf3](#rebuilding-iperf3)); no
   prebuilt third-party binaries.
 - Release builds are not debuggable, so app data can't be read over USB.
+- **Dependency checksums are locked** in `gradle/verification-metadata.xml`:
+  if any library or build tool downloaded from Maven differs from the recorded
+  SHA-256, the build stops (see [Updating dependencies](#updating-dependencies)).
 
 ## Building
 
 ### Requirements
 
 - Android Studio 2026.2 or newer. Its bundled JDK (JBR) is used for builds.
-- Android SDK Platform 37
+- Android SDK Platform 37.2 (Android Studio → Settings → Android SDK)
 - NDK `30.0.16248370` and CMake `4.1.2` (Android Studio → Settings → Android
   SDK → SDK Tools)
 
@@ -89,6 +94,19 @@ and cross-compiles it with the NDK for `arm64-v8a` (phones) and `x86_64`
 (emulators). The binary ships as a "native library" because Android only
 lets apps execute files installed that way.
 
+### Updating dependencies
+
+Every dependency's SHA-256 is recorded in `gradle/verification-metadata.xml`,
+so after changing a version in `gradle/libs.versions.toml` the build fails
+until the new checksums are recorded. Review the change first, then run:
+
+```bash
+./gradlew --write-verification-metadata sha256 assembleDebug assembleRelease compileDebugUnitTestKotlin compileDebugAndroidTestKotlin lintDebug
+```
+
+and check the diff of `verification-metadata.xml` before committing it: only the
+libraries you meant to change should appear.
+
 ## Testing an iperf3 server
 
 Run a server on a computer on the same network:
@@ -115,7 +133,7 @@ app/src/main/
 │   │   ├── Traceroute.kt     Traceroute loop over the native probe
 │   │   ├── Iperf.kt          Runs iperf3, parses --json-stream
 │   │   ├── Exec.kt           Runs a process and streams its output
-│   │   └── ssh/              SSH client, key storage, saved servers
+│   │   └── ssh/              SSH client, terminal session, key storage, saved servers
 │   └── ui/                   One Compose screen + ViewModel per tab
 ├── jniLibs/                  libiperf3.so (built by scripts/build-iperf3.sh)
 └── keepRules/rules.keep      R8 rules for release builds
@@ -130,6 +148,7 @@ RELEASE.md                    Signing and installing a release build
 | [iperf3](https://github.com/esnet/iperf) 3.22 (ESnet), including cJSON | iperf3 tab; binaries committed in `jniLibs` | BSD 3-Clause (cJSON: MIT), see [third_party/iperf3/LICENSE](third_party/iperf3/LICENSE) |
 | [JSch](https://github.com/mwiede/jsch) 2.28.8 (mwiede fork) | SSH | BSD-style |
 | [Bouncy Castle](https://www.bouncycastle.org/) 1.86 | ed25519 / curve25519 for JSch on Android | MIT-style |
+| [termlib](https://github.com/connectbot/termlib) 0.4.0 (ConnectBot), including libvterm | SSH terminal | Apache 2.0 (libvterm: MIT) |
 | AndroidX / Jetpack Compose | UI | Apache 2.0 |
 
 Public IP lookups use [Cloudflare's trace page](https://1.1.1.1/cdn-cgi/trace)

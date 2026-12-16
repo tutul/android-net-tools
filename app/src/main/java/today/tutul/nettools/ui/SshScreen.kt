@@ -1,9 +1,16 @@
 package today.tutul.nettools.ui
 
+import android.Manifest
+import android.app.Activity
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,6 +26,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -28,11 +36,13 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,8 +58,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -67,13 +78,25 @@ import today.tutul.nettools.net.ssh.SshKeys
 import today.tutul.nettools.net.ssh.SshOutput
 import today.tutul.nettools.net.ssh.SshServer
 import today.tutul.nettools.net.ssh.SshStore
+import today.tutul.nettools.net.ssh.TerminalSession
+import today.tutul.nettools.net.ssh.TerminalSessions
+import today.tutul.nettools.SshSessionService
 
 data class OutputLine(val kind: Kind, val text: String) {
     enum class Kind { Command, Stdout, Stderr, Info }
 }
 
+/** Terminal: an interactive shell. Command: run one command at a time and read its output. */
+enum class SshMode { Terminal, Command }
+
 /** Shown when the server's host key needs a decision; [password] is kept only until then. */
-data class HostKeyPrompt(val server: SshServer, val key: ServerHostKey, val changed: Boolean, val password: String?)
+data class HostKeyPrompt(
+    val server: SshServer,
+    val key: ServerHostKey,
+    val changed: Boolean,
+    val password: String?,
+    val mode: SshMode,
+)
 
 class SshViewModel(app: Application) : AndroidViewModel(app) {
     private val store = SshStore(app)
@@ -85,6 +108,7 @@ class SshViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var editing by mutableStateOf<SshServer?>(null)
     var passwordFor by mutableStateOf<SshServer?>(null)
+    private var passwordMode = SshMode.Terminal
     var hostKeyPrompt by mutableStateOf<HostKeyPrompt?>(null)
         private set
     var error by mutableStateOf<String?>(null)
@@ -129,41 +153,52 @@ class SshViewModel(app: Application) : AndroidViewModel(app) {
     fun forgetHostKey(server: SshServer) = store.forgetHostKey(server)
 
     /** Key servers connect right away; password servers ask for the password first. */
-    fun connect(server: SshServer) {
-        if (server.useKey) doConnect(server, null) else passwordFor = server
+    fun connect(server: SshServer, mode: SshMode) {
+        if (server.useKey) {
+            doConnect(server, null, mode)
+        } else {
+            passwordMode = mode
+            passwordFor = server
+        }
     }
 
     fun connectWithPassword(server: SshServer, password: String) {
         passwordFor = null
-        doConnect(server, password)
+        doConnect(server, password, passwordMode)
     }
 
     fun trustHostKey(prompt: HostKeyPrompt) {
         hostKeyPrompt = null
         store.saveHostKey(prompt.server, prompt.key.encoded)
-        doConnect(prompt.server, prompt.password)
+        doConnect(prompt.server, prompt.password, prompt.mode)
     }
 
     fun dismissHostKey() {
         hostKeyPrompt = null
     }
 
-    private fun doConnect(server: SshServer, password: String?) {
+    private fun doConnect(server: SshServer, password: String?, mode: SshMode) {
         if (connecting) return
         connecting = true
         error = null
         viewModelScope.launch {
             val privateKey = if (server.useKey) withContext(Dispatchers.IO) { keys.privateKey() } else null
             try {
-                connection = SshClient.connect(server, store.hostKey(server), privateKey, publicKey, password)
-                connected = server
-                history = store.history(server)
-                output.clear()
-                output += OutputLine(OutputLine.Kind.Info, "Connected to ${server.user}@${server.host}:${server.port}")
+                val conn = SshClient.connect(server, store.hostKey(server), privateKey, publicKey, password)
+                when (mode) {
+                    SshMode.Terminal -> openTerminal(server, conn)
+                    SshMode.Command -> {
+                        connection = conn
+                        connected = server
+                        history = store.history(server)
+                        output.clear()
+                        output += OutputLine(OutputLine.Kind.Info, "Connected to ${server.user}@${server.host}:${server.port}")
+                    }
+                }
             } catch (e: HostKeyUnknownException) {
-                hostKeyPrompt = HostKeyPrompt(server, e.key, changed = false, password = password)
+                hostKeyPrompt = HostKeyPrompt(server, e.key, changed = false, password = password, mode = mode)
             } catch (e: HostKeyChangedException) {
-                hostKeyPrompt = HostKeyPrompt(server, e.key, changed = true, password = null)
+                hostKeyPrompt = HostKeyPrompt(server, e.key, changed = true, password = null, mode = mode)
             } catch (e: Exception) {
                 error = "Could not connect: ${e.message ?: e.javaClass.simpleName}"
             } finally {
@@ -171,6 +206,33 @@ class SshViewModel(app: Application) : AndroidViewModel(app) {
                 connecting = false
             }
         }
+    }
+
+    private fun openTerminal(server: SshServer, conn: SshConnection) {
+        TerminalSessions.current.value?.dispose()
+        val session = TerminalSession(server, conn)
+        TerminalSessions.current.value = session
+        session.start()
+        // Keeps the process alive, and the session open, while the app is in the background.
+        val app = getApplication<Application>()
+        ContextCompat.startForegroundService(app, Intent(app, SshSessionService::class.java))
+    }
+
+    /** True the first time only: the notification permission is asked for at most once. */
+    fun takeNotificationPermissionAsk(): Boolean {
+        if (store.askedNotificationPermission) return false
+        store.askedNotificationPermission = true
+        return true
+    }
+
+    fun disconnectTerminal() {
+        TerminalSessions.current.value?.close()
+    }
+
+    /** Leaves a closed terminal and frees it. */
+    fun dismissTerminal() {
+        TerminalSessions.current.value?.dispose()
+        TerminalSessions.current.value = null
     }
 
     fun run() {
@@ -232,7 +294,21 @@ class SshViewModel(app: Application) : AndroidViewModel(app) {
 
 @Composable
 fun SshScreen(vm: SshViewModel = viewModel()) {
-    if (vm.connected == null) ServerList(vm) else Session(vm)
+    val terminal by TerminalSessions.current.collectAsState()
+    val session = terminal
+    when {
+        session != null -> TerminalScreen(
+            session,
+            onDisconnect = vm::disconnectTerminal,
+            onDismiss = vm::dismissTerminal,
+            onReconnect = {
+                vm.dismissTerminal()
+                vm.connect(session.server, SshMode.Terminal)
+            },
+        )
+        vm.connected == null -> ServerList(vm)
+        else -> Session(vm)
+    }
 
     vm.editing?.let { EditServerDialog(vm, it) }
     vm.passwordFor?.let { PasswordDialog(vm, it) }
@@ -242,6 +318,20 @@ fun SshScreen(vm: SshViewModel = viewModel()) {
 @Composable
 private fun ServerList(vm: SshViewModel) {
     val context = LocalContext.current
+    // Only for the "session open" notification; the terminal works without it.
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    fun openTerminal(server: SshServer) {
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        // Ask once, and never again after a "Don't allow", even one given before this rule.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED &&
+            (context as? Activity)?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, permission) } != true &&
+            vm.takeNotificationPermissionAsk()
+        ) {
+            notificationPermission.launch(permission)
+        }
+        vm.connect(server, SshMode.Terminal)
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -258,13 +348,14 @@ private fun ServerList(vm: SshViewModel) {
             Text("No servers yet.", style = MaterialTheme.typography.bodySmall)
         }
         vm.servers.forEach { server ->
-            Card(Modifier.fillMaxWidth().clickable(enabled = !vm.connecting) { vm.connect(server) }) {
+            Card(Modifier.fillMaxWidth().clickable(enabled = !vm.connecting) { openTerminal(server) }) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(server.label, fontWeight = FontWeight.Bold)
                         Mono("${server.user}@${server.host}:${server.port}")
                         Text(if (server.useKey) "key" else "password", style = MaterialTheme.typography.bodySmall)
                     }
+                    TextButton(enabled = !vm.connecting, onClick = { vm.connect(server, SshMode.Command) }) { Text("Command") }
                     TextButton(onClick = { vm.editing = server }) { Text("Edit") }
                 }
             }
@@ -417,19 +508,19 @@ private fun EditServerDialog(vm: SshViewModel, original: SshServer) {
 
 @Composable
 private fun PasswordDialog(vm: SshViewModel, server: SshServer) {
-    var password by remember { mutableStateOf("") }
+    val password = rememberTextFieldState()
     AlertDialog(
         onDismissRequest = { vm.passwordFor = null },
         title = { Text("Password for ${server.user}@${server.host}") },
         text = {
-            OutlinedTextField(
-                password, { password = it }, label = { Text("Password") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { vm.connectWithPassword(server, password) }),
+            OutlinedSecureTextField(
+                state = password,
+                label = { Text("Password") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                onKeyboardAction = { vm.connectWithPassword(server, password.text.toString()) },
             )
         },
-        confirmButton = { TextButton(onClick = { vm.connectWithPassword(server, password) }) { Text("Connect") } },
+        confirmButton = { TextButton(onClick = { vm.connectWithPassword(server, password.text.toString()) }) { Text("Connect") } },
         dismissButton = { TextButton(onClick = { vm.passwordFor = null }) { Text("Cancel") } },
     )
 }
